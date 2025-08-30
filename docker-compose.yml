@@ -1,0 +1,152 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gainz-postgres
+    environment:
+      POSTGRES_USER: gainz_user
+      POSTGRES_PASSWORD: gainz_pass
+      POSTGRES_DB: gainz_trackerz
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gainz_user -d gainz_trackerz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: gainz-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: gainz-api
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://gainz_user:gainz_pass@postgres:5432/gainz_trackerz
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: your-secret-key-change-in-production
+      USDA_API_KEY: ${USDA_API_KEY}
+      ML_SERVICE_URL: http://ml-service:5000
+      ENVIRONMENT: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./apps/api:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  ml-service:
+    build:
+      context: ./services/ml-service
+      dockerfile: Dockerfile
+    container_name: gainz-ml
+    ports:
+      - "5000:5000"
+    environment:
+      REDIS_URL: redis://redis:6379
+      MODEL_CACHE_DIR: /app/models
+      ENVIRONMENT: development
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/ml-service:/app
+      - ml_models:/app/models
+    command: python -m uvicorn app:app --host 0.0.0.0 --port 5000 --reload
+
+  food-service:
+    build:
+      context: ./services/food-service
+      dockerfile: Dockerfile
+    container_name: gainz-food
+    ports:
+      - "5001:5001"
+    environment:
+      DATABASE_URL: postgresql://gainz_user:gainz_pass@postgres:5432/gainz_trackerz
+      REDIS_URL: redis://redis:6379
+      USDA_API_KEY: ${USDA_API_KEY}
+      ENVIRONMENT: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/food-service:/app
+    command: python -m uvicorn app:app --host 0.0.0.0 --port 5001 --reload
+
+  workout-service:
+    build:
+      context: ./services/workout-service
+      dockerfile: Dockerfile
+    container_name: gainz-workout
+    ports:
+      - "5002:5002"
+    environment:
+      DATABASE_URL: postgresql://gainz_user:gainz_pass@postgres:5432/gainz_trackerz
+      REDIS_URL: redis://redis:6379
+      ENVIRONMENT: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/workout-service:/app
+    command: python -m uvicorn app:app --host 0.0.0.0 --port 5002 --reload
+
+  minio:
+    image: minio/minio:latest
+    container_name: gainz-minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: gainz_admin
+      MINIO_ROOT_PASSWORD: GainzTracker2025!
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: gainz-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@gainz.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+
+volumes:
+  postgres_data:
+  redis_data:
+  ml_models:
+  minio_data:
+  pgadmin_data:
